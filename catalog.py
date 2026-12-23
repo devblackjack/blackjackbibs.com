@@ -384,7 +384,7 @@ def render(items, coming=None, coming_total=0, out=OUT):
     tm = time.localtime()
     updated = time.strftime("%B ", tm) + str(tm.tm_mday) + time.strftime(", %Y", tm)
 
-    contact = (f'<a class="contact" href="mailto:{esc(CONTACT_EMAIL)}">{esc(CONTACT_EMAIL)}</a>'
+    contact = (f'<a class="contact" href="mailto:{esc(CONTACT_EMAIL)}">Contact Us</a>'
                if CONTACT_EMAIL else "")
 
     coming = coming or []
