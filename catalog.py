@@ -28,7 +28,7 @@ from collections import Counter
 # ----------------------------------------------------------------- brand config
 SITE_NAME = "Blackjack Bibs"
 DOMAIN = "blackjackbibs.com"
-TAGLINE = "Hand-picked Duluth Heirloom bib overalls & shortalls — one of a kind, built to last."
+TAGLINE = "Hand-picked Duluth bib overalls & shortalls — one of a kind, built to last."
 CONTACT_EMAIL = "christina@blackjackbibs.com"   # mailto shown in hero + footer ("" to hide)
 LOGO = "logo.png"                               # brand badge featured in the hero (served from repo root)
 
