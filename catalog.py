@@ -298,7 +298,8 @@ def card(it):
         for l in links) or '<span class="btn ghost">Ask about this piece</span>'
     dtype = esc(it["type"].lower().replace(" ", "-"))
     dsize = esc((it["size"] or "na").lower().replace(" ", "-"))
-    return (f'<article class="card" data-type="{dtype}" data-size="{dsize}">'
+    daud = "kids" if re.match(r"\d+T$", (it["size"] or "").upper()) else "women's"
+    return (f'<article class="card" data-type="{dtype}" data-size="{dsize}" data-audience="{daud}">'
             f'{media}{tag}'
             f'<div class="body"><div class="toprow"><h3>{esc(it["title"])}</h3>{price}</div>'
             f'<p class="meta">{meta}</p>{chip}'
@@ -380,6 +381,13 @@ def render(items, coming=None, coming_total=0, out=OUT):
     present = {i["size"] for i in items if i["size"]}
     sizes = [s for s in SIZE_ORDER if s in present] + sorted(present - set(SIZE_ORDER))
     cards = "\n".join(card(i) for i in items)
+
+    def _kid(i):
+        return bool(re.match(r"\d+T$", (i["size"] or "").upper()))
+    audiences = [a for a, ok in (("Women's", any(not _kid(i) for i in items)),
+                                 ("Kids", any(_kid(i) for i in items))) if ok]
+    aud_row = (f'<div class="filters-row"><span class="flabel">For</span>'
+               f'{chip_bar("audience", audiences)}</div>' if len(audiences) > 1 else "")
 
     tm = time.localtime()
     updated = time.strftime("%B ", tm) + str(tm.tm_mday) + time.strftime(", %Y", tm)
@@ -530,6 +538,7 @@ def render(items, coming=None, coming_total=0, out=OUT):
 </div></header>
 
 <div class="toolbar"><div class="wrap">
+  {aud_row}
   <div class="filters-row"><span class="flabel">Type</span>{chip_bar("type", types)}</div>
   <div class="filters-row"><span class="flabel">Size</span>{chip_bar("size", sizes)}</div>
 </div></div>
@@ -550,14 +559,15 @@ def render(items, coming=None, coming_total=0, out=OUT):
 </div></footer>
 
 <script>
- const sel = {{type:"all", size:"all"}};
+ const sel = {{type:"all", size:"all", audience:"all"}};
  const cards = [...document.querySelectorAll("#grid .card")];
  const n = document.getElementById("n"), empty = document.getElementById("empty");
  function apply(){{
    let shown = 0;
    for (const c of cards){{
      const ok = (sel.type==="all"||c.dataset.type===sel.type)
-             && (sel.size==="all"||c.dataset.size===sel.size);
+             && (sel.size==="all"||c.dataset.size===sel.size)
+             && (sel.audience==="all"||c.dataset.audience===sel.audience);
      c.style.display = ok ? "" : "none"; if (ok) shown++;
    }}
    n.textContent = shown; empty.style.display = shown ? "none" : "block";
