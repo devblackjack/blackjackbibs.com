@@ -29,13 +29,21 @@ from collections import Counter
 SITE_NAME = "Blackjack Bibs"
 DOMAIN = "blackjackbibs.com"
 TAGLINE = "Hand-picked Duluth Heirloom bib overalls & shortalls — one of a kind, built to last."
-INSTAGRAM = ""  # no Instagram; set to a full URL to show a profile link in the header
+CONTACT_EMAIL = "christina@blackjackbibs.com"   # mailto shown in hero + footer ("" to hide)
+LOGO = "logo.png"                               # brand badge featured in the hero (served from repo root)
 
 # ----------------------------------------------------------------- source config
 POSH_USER = "blackjack_bibs"
 VINTED_MEMBER = "3171590275"
 OUT = "index.html"
 CACHE = os.path.join("data", "posh_items.json")   # raw scrape cache
+
+# "Coming soon" teasers: on-hand pairs not yet listed, read from the sibling
+# posh project's latest inventory sheet. The section is omitted if it's missing,
+# so this site still builds standalone.
+HERE = os.path.dirname(os.path.abspath(__file__))
+INVENTORY_GLOB = os.path.join(HERE, "..", "posh", "Duluth inventory-*.xlsx")
+COMING_SOON_MAX = 12                            # most teaser cards to show
 
 # Only these count as Blackjack Bibs stock (brand or words in the title).
 NICHE = re.compile(r"duluth|heirloom|carhartt|fire\s*hose|akhg", re.I)
@@ -305,24 +313,95 @@ def chip_bar(group, values):
     return f'<div class="filters" data-group="{group}">{"".join(chips)}</div>'
 
 
-def render(items, out=OUT):
+def load_coming_soon(limit=COMING_SOON_MAX):
+    """(teasers, total) of on-hand pairs not yet listed, from the latest posh
+    inventory sheet. Returns ([], 0) — section hidden — if the sheet or openpyxl
+    is unavailable. Buyer-facing only: type/size/pattern, never any cost."""
+    import glob
+    try:
+        import openpyxl
+    except Exception:
+        return [], 0
+    files = glob.glob(INVENTORY_GLOB)
+    if not files:
+        print("  (coming-soon: no inventory sheet found; section hidden)", file=sys.stderr)
+        return [], 0
+    path = max(files, key=os.path.getmtime)
+    try:
+        ws = openpyxl.load_workbook(path, data_only=True, read_only=True)["Resell"]
+    except Exception as e:  # noqa: BLE001
+        print(f"  ! coming-soon: can't read {os.path.basename(path)}: {e}", file=sys.stderr)
+        return [], 0
+    out = []
+    for row in ws.iter_rows(min_row=5, values_only=True):
+        typ, _pd, size, _ln, style, patt, _st, _pr, _nt, status, sites = (list(row) + [None] * 11)[:11]
+        status = (status or "").strip().upper()
+        if status not in ("RESELL", "FOR SALE") or sites:   # keep only on-hand & unlisted
+            continue
+        patt = (patt or "").strip()
+        if not patt:
+            continue
+        nwt = bool(re.search(r"\b(nwt|nwot)\b", patt, re.I))
+        label = re.sub(r"\s*\((?:nwt|nwot)\)\s*", " ", patt, flags=re.I).strip(" -")
+        out.append(dict(
+            type=(typ or "").strip() or "Pair",
+            size=(size or "").strip().upper(),
+            title=label.title() if label else "—",
+            nwt=nwt, printed="print" in (style or "").lower(),
+        ))
+    out.sort(key=lambda x: (not x["printed"], x["type"], x["title"]))   # prints (the money) first
+    print(f"  coming-soon: {len(out)} unlisted on-hand pairs from "
+          f"{os.path.basename(path)}", file=sys.stderr)
+    return out[:limit], len(out)
+
+
+def coming_card(it):
+    from urllib.parse import quote
+    tag = '<span class="ribbon">NWT</span>' if it["nwt"] else ""
+    meta = " · ".join(filter(None, [esc(it["type"]), f'Size {esc(it["size"])}' if it["size"] else ""]))
+    if CONTACT_EMAIL:
+        subj = quote(f"Reserve: {it['title']} ({it['type']}"
+                     + (f", {it['size']}" if it["size"] else "") + ")")
+        btn = f'<a class="btn ghost" href="mailto:{esc(CONTACT_EMAIL)}?subject={subj}">Email to reserve</a>'
+    else:
+        btn = '<span class="btn ghost">Listing soon</span>'
+    return (f'<article class="card cs">'
+            f'<div class="ph swatch"><span class="swatch-label">{esc(it["title"])}</span>'
+            f'<span class="swatch-sub">Coming soon</span></div>{tag}'
+            f'<div class="body"><div class="toprow"><h3>{esc(it["title"])}</h3></div>'
+            f'<p class="meta">{meta}</p>'
+            f'<div class="btns">{btn}</div></div></article>')
+
+
+def render(items, coming=None, coming_total=0, out=OUT):
     items = sorted(items, key=lambda x: (x["type"], SIZE_ORDER.index(x["size"])
                                          if x["size"] in SIZE_ORDER else 99, x["title"]))
     types = [t for t, _ in Counter(i["type"] for i in items if i["type"]).most_common()]
     present = {i["size"] for i in items if i["size"]}
     sizes = [s for s in SIZE_ORDER if s in present] + sorted(present - set(SIZE_ORDER))
     cards = "\n".join(card(i) for i in items)
-    ig = (f'<a class="ig" href="{esc(INSTAGRAM)}" target="_blank" rel="noopener">'
-          f'@{INSTAGRAM.rstrip("/").split("/")[-1]}</a>' if INSTAGRAM else "")
 
-    overalls_svg = (
-        '<svg class="mark" viewBox="0 0 48 48" aria-hidden="true">'
-        '<path d="M14 6l4 3v6M34 6l-4 3v6M12 15h24v21a3 3 0 0 1-3 3H15a3 3 0 0 1-3-3z" '
-        'fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/>'
-        '<path d="M24 15v24M16 9l2 6M32 9l-2 6" fill="none" stroke="currentColor" stroke-width="2.2"/>'
-        '<rect x="18" y="22" width="12" height="8" rx="1.5" fill="none" stroke="currentColor" stroke-width="2"/>'
-        '<circle cx="16" cy="12" r="1.5" fill="currentColor"/><circle cx="32" cy="12" r="1.5" fill="currentColor"/>'
-        '</svg>')
+    tm = time.localtime()
+    updated = time.strftime("%B ", tm) + str(tm.tm_mday) + time.strftime(", %Y", tm)
+
+    contact = (f'<a class="contact" href="mailto:{esc(CONTACT_EMAIL)}">{esc(CONTACT_EMAIL)}</a>'
+               if CONTACT_EMAIL else "")
+
+    coming = coming or []
+    if coming:
+        more = coming_total - len(coming)
+        more_line = (f'<p class="csub">plus {more} more pair{"s" if more != 1 else ""} being '
+                     f'photographed &amp; listed' + (f' — <a href="mailto:{esc(CONTACT_EMAIL)}">'
+                     f'email {esc(CONTACT_EMAIL)}</a> for first dibs' if CONTACT_EMAIL else "")
+                     + '.</p>') if more > 0 else ""
+        coming_section = (
+            '\n<section class="coming"><div class="wrap">'
+            '<h2 class="cs-h">Coming Soon</h2>'
+            '<p class="csub">Fresh pairs on hand, not yet listed — a peek at what drops next.</p>'
+            f'<div class="grid cs-grid">{"".join(coming_card(c) for c in coming)}</div>'
+            f'{more_line}</div></section>')
+    else:
+        coming_section = ""
 
     doc = f"""<!doctype html>
 <html lang="en"><head>
@@ -330,6 +409,14 @@ def render(items, out=OUT):
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{esc(SITE_NAME)} — {esc(DOMAIN)}</title>
 <meta name="description" content="{esc(TAGLINE)}">
+<link rel="icon" href="{esc(LOGO)}">
+<link rel="apple-touch-icon" href="{esc(LOGO)}">
+<meta property="og:type" content="website">
+<meta property="og:title" content="{esc(SITE_NAME)}">
+<meta property="og:description" content="{esc(TAGLINE)}">
+<meta property="og:url" content="https://{esc(DOMAIN)}/">
+<meta property="og:image" content="https://{esc(DOMAIN)}/{esc(LOGO)}">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=Work+Sans:wght@400;500;600&display=swap" rel="stylesheet">
@@ -337,6 +424,7 @@ def render(items, out=OUT):
  :root{{
    --paper:#f4ecd9; --paper2:#fbf6ea; --card:#fffdf6; --ink:#2b2922; --muted:#6b6454;
    --fir:#2f5d3a; --fir-d:#214a2b; --denim:#38597a; --barn:#a8432f; --wheat:#c99a3b;
+   --navy:#243355; --navy-d:#192843;
    --line:#e2d7bd; --stitch:#c6a24a;
  }}
  *{{box-sizing:border-box}}
@@ -346,20 +434,25 @@ def render(items, out=OUT):
  a{{color:inherit}}
  .wrap{{max-width:1080px;margin:0 auto;padding:0 18px}}
 
- header.hero{{background:linear-gradient(180deg,var(--fir),var(--fir-d));color:var(--paper2);
+ header.hero{{background:linear-gradient(180deg,var(--navy),var(--navy-d));color:var(--paper2);
    border-bottom:5px solid var(--wheat);position:relative;overflow:hidden}}
- header.hero::after{{content:"";position:absolute;inset:0;opacity:.09;
+ header.hero::after{{content:"";position:absolute;inset:0;opacity:.07;
    background:repeating-linear-gradient(135deg,#fff 0 2px,transparent 2px 11px)}}
- .hero .wrap{{padding:30px 18px 26px;position:relative;z-index:1;text-align:center}}
- .brandrow{{display:flex;align-items:center;justify-content:center;gap:12px}}
- .mark{{width:46px;height:46px;color:var(--wheat);flex:none}}
- h1{{font-family:"Fraunces",Georgia,serif;font-weight:700;letter-spacing:.3px;
-   font-size:clamp(30px,6vw,52px);margin:0;line-height:1}}
+ .hero .wrap{{padding:28px 18px 24px;position:relative;z-index:1;text-align:center}}
+ .brandrow{{margin:0;display:flex;justify-content:center}}
+ .logo{{width:clamp(130px,30vw,168px);height:auto;aspect-ratio:1;border-radius:50%;
+   object-fit:cover;transform:scale(1.04);background:#fff;
+   border:4px solid var(--wheat);box-shadow:0 6px 22px rgba(0,0,0,.33)}}
  .tag{{font-family:"Fraunces",serif;font-style:italic;font-size:clamp(14px,2.4vw,18px);
-   color:#e9dcb6;margin:10px auto 0;max-width:620px}}
- .ig{{display:inline-block;margin-top:14px;padding:7px 16px;border:1.5px solid var(--wheat);
+   color:#e9dcb6;margin:14px auto 0;max-width:620px}}
+ .herometa{{margin:15px 0 0;display:flex;gap:10px 14px;justify-content:center;
+   align-items:center;flex-wrap:wrap}}
+ .contact{{display:inline-block;padding:7px 16px;border:1.5px solid var(--wheat);
    border-radius:999px;color:var(--paper2);text-decoration:none;font-weight:600;font-size:14px}}
- .ig:hover{{background:var(--wheat);color:var(--fir-d)}}
+ .contact:hover{{background:var(--wheat);color:var(--navy-d)}}
+ .updated{{display:inline-flex;align-items:center;gap:7px;font-size:13px;color:#cdd6e6}}
+ .updated::before{{content:"";width:8px;height:8px;border-radius:50%;background:#6fd08a;
+   box-shadow:0 0 0 3px rgba(111,208,138,.25)}}
 
  .toolbar{{position:sticky;top:0;z-index:5;background:var(--paper2);border-bottom:1px solid var(--line);
    padding:10px 0;box-shadow:0 2px 10px rgba(0,0,0,.04)}}
@@ -369,8 +462,8 @@ def render(items, out=OUT):
  .filters{{display:flex;flex-wrap:wrap;gap:7px;align-items:center;margin:4px 0}}
  .f{{font:inherit;font-size:13px;padding:5px 13px;border:1.5px solid var(--line);background:#fff;
    border-radius:999px;cursor:pointer;color:var(--muted);transition:.12s}}
- .f:hover{{border-color:var(--fir)}}
- .f[aria-pressed="true"]{{background:var(--fir);border-color:var(--fir);color:#fff;font-weight:600}}
+ .f:hover{{border-color:var(--navy)}}
+ .f[aria-pressed="true"]{{background:var(--navy);border-color:var(--navy);color:#fff;font-weight:600}}
 
  .count{{color:var(--muted);font-size:13px;margin:16px 0 4px}}
  .grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:18px;
@@ -406,19 +499,34 @@ def render(items, out=OUT):
  .btn.p-vinted{{background:#0b7b82;border-color:#075a5f}}
  .btn.ghost{{background:transparent;color:var(--muted);border:1.5px dashed var(--line);font-weight:500}}
 
- footer{{background:var(--fir-d);color:#d9cba6;border-top:5px solid var(--wheat);margin-top:20px}}
+ footer{{background:var(--navy-d);color:#cfd8e8;border-top:5px solid var(--wheat);margin-top:20px}}
  footer .wrap{{padding:26px 18px;text-align:center;font-size:13px}}
  footer b{{color:var(--paper2);font-family:"Fraunces",serif}}
+ footer a{{color:#e9dcb6}}
  .empty{{display:none;text-align:center;color:var(--muted);padding:40px 0;font-style:italic}}
+
+ /* Coming soon (unlisted on-hand pairs) */
+ .coming{{background:linear-gradient(180deg,#ece2c9,#f4ecd9);
+   border-top:1px solid var(--line);border-bottom:1px solid var(--line)}}
+ .coming .wrap{{padding:32px 18px 42px}}
+ .cs-h{{font-family:"Fraunces",serif;font-weight:700;font-size:clamp(22px,4vw,30px);
+   color:var(--navy-d);margin:0;text-align:center}}
+ .csub{{text-align:center;color:var(--muted);font-size:14px;margin:8px auto 18px;max-width:640px}}
+ .csub a{{color:var(--navy);font-weight:600}}
+ .cs-grid{{padding:0}}
+ .card.cs .swatch{{background:
+   repeating-linear-gradient(45deg,rgba(36,51,85,.07) 0 10px,transparent 10px 20px),
+   linear-gradient(135deg,#e7ddc3,#dccfb0)}}
+ .card.cs .swatch-label{{color:var(--navy-d)}}
  @media(max-width:460px){{.grid{{grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px}}
    .body h3{{font-size:16px}} .price{{font-size:15px}} .btn{{font-size:12px}}}}
 </style></head>
 <body>
 
 <header class="hero"><div class="wrap">
-  <div class="brandrow">{overalls_svg}<h1>{esc(SITE_NAME)}</h1></div>
+  <h1 class="brandrow"><img class="logo" src="{esc(LOGO)}" alt="{esc(SITE_NAME)}" width="160" height="160"></h1>
   <p class="tag">{esc(TAGLINE)}</p>
-  {ig}
+  <div class="herometa">{contact}<span class="updated">Live catalog · updated {updated}</span></div>
 </div></header>
 
 <div class="toolbar"><div class="wrap">
@@ -427,22 +535,23 @@ def render(items, out=OUT):
 </div></div>
 
 <main class="wrap">
-  <p class="count"><span id="n">{len(items)}</span> pieces available · each one-of-a-kind · tap to buy on Poshmark or Vinted</p>
+  <p class="count"><span id="n">{len(items)}</span> pieces available · each one-of-a-kind · updated {updated} · tap to buy on Poshmark or Vinted</p>
   <div class="grid" id="grid">
 {cards}
   </div>
   <p class="empty" id="empty">No pieces match those filters — try “All”.</p>
 </main>
-
+{coming_section}
 <footer><div class="wrap">
   <b>{esc(SITE_NAME)}</b> · {esc(DOMAIN)}<br>
   Every piece is second-hand or new-with-tags and one-of-a-kind — when it’s gone, it’s gone.<br>
-  Live from the closet; sold pieces drop off automatically.
+  Live from the closet; sold pieces drop off automatically.{f'<br>Questions? <a href="mailto:{esc(CONTACT_EMAIL)}">{esc(CONTACT_EMAIL)}</a>' if CONTACT_EMAIL else ''}<br>
+  <span style="opacity:.7">Updated {updated}</span>
 </div></footer>
 
 <script>
  const sel = {{type:"all", size:"all"}};
- const cards = [...document.querySelectorAll(".card")];
+ const cards = [...document.querySelectorAll("#grid .card")];
  const n = document.getElementById("n"), empty = document.getElementById("empty");
  function apply(){{
    let shown = 0;
@@ -504,7 +613,9 @@ def build():
 
     if "--embed" in args:
         embed_images(items)
-    render(items)
+
+    coming, coming_total = load_coming_soon()
+    render(items, coming=coming, coming_total=coming_total)
 
 
 if __name__ == "__main__":
