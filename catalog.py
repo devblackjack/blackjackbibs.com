@@ -306,11 +306,12 @@ def card(it):
             f'<div class="btns">{btn}</div></div></article>')
 
 
-def chip_bar(group, values):
+def chip_bar(group, values, auds=None):
     chips = [f'<button class="f" data-group="{group}" data-val="all" aria-pressed="true">All</button>']
     for v in values:
         val = esc(v.lower().replace(" ", "-"))
-        chips.append(f'<button class="f" data-group="{group}" data-val="{val}">{esc(v)}</button>')
+        a = f' data-aud="{esc(auds[v])}"' if auds and v in auds else ""
+        chips.append(f'<button class="f" data-group="{group}" data-val="{val}"{a}>{esc(v)}</button>')
     return f'<div class="filters" data-group="{group}">{"".join(chips)}</div>'
 
 
@@ -388,6 +389,7 @@ def render(items, coming=None, coming_total=0, out=OUT):
                                  ("Kids", any(_kid(i) for i in items))) if ok]
     aud_row = (f'<div class="filters-row"><span class="flabel">For</span>'
                f'{chip_bar("audience", audiences)}</div>' if len(audiences) > 1 else "")
+    size_aud = {s: ("kids" if re.match(r"\d+T$", s.upper()) else "women's") for s in sizes}
 
     tm = time.localtime()
     updated = time.strftime("%B ", tm) + str(tm.tm_mday) + time.strftime(", %Y", tm)
@@ -540,7 +542,7 @@ def render(items, coming=None, coming_total=0, out=OUT):
 <div class="toolbar"><div class="wrap">
   {aud_row}
   <div class="filters-row"><span class="flabel">Type</span>{chip_bar("type", types)}</div>
-  <div class="filters-row"><span class="flabel">Size</span>{chip_bar("size", sizes)}</div>
+  <div class="filters-row"><span class="flabel">Size</span>{chip_bar("size", sizes, size_aud)}</div>
 </div></div>
 
 <main class="wrap">
@@ -572,12 +574,25 @@ def render(items, coming=None, coming_total=0, out=OUT):
    }}
    n.textContent = shown; empty.style.display = shown ? "none" : "block";
  }}
+ function syncSizes(){{
+   document.querySelectorAll('.f[data-group="size"]').forEach(x => {{
+     const a = x.dataset.aud;   // undefined on the "All" chip -> always shown
+     x.style.display = (sel.audience==="all" || !a || a===sel.audience) ? "" : "none";
+   }});
+ }}
  document.querySelectorAll(".f").forEach(b => b.addEventListener("click", () => {{
    const g = b.dataset.group; sel[g] = b.dataset.val;
    document.querySelectorAll('.f[data-group="'+g+'"]').forEach(x =>
      x.setAttribute("aria-pressed", x===b ? "true" : "false"));
+   if (g === "audience"){{                 // audience change: reset size, show only its sizes
+     sel.size = "all";
+     document.querySelectorAll('.f[data-group="size"]').forEach(x =>
+       x.setAttribute("aria-pressed", x.dataset.val==="all" ? "true" : "false"));
+     syncSizes();
+   }}
    apply();
  }}));
+ syncSizes();
 </script>
 </body></html>"""
 

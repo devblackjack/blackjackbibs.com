@@ -127,7 +127,7 @@
 <div class="toolbar"><div class="wrap">
   <div class="filters-row"><span class="flabel">For</span><div class="filters" data-group="audience"><button class="f" data-group="audience" data-val="all" aria-pressed="true">All</button><button class="f" data-group="audience" data-val="women&#x27;s">Women&#x27;s</button><button class="f" data-group="audience" data-val="kids">Kids</button></div></div>
   <div class="filters-row"><span class="flabel">Type</span><div class="filters" data-group="type"><button class="f" data-group="type" data-val="all" aria-pressed="true">All</button><button class="f" data-group="type" data-val="overalls">Overalls</button><button class="f" data-group="type" data-val="shortalls">Shortalls</button><button class="f" data-group="type" data-val="coveralls">Coveralls</button></div></div>
-  <div class="filters-row"><span class="flabel">Size</span><div class="filters" data-group="size"><button class="f" data-group="size" data-val="all" aria-pressed="true">All</button><button class="f" data-group="size" data-val="xxs">XXS</button><button class="f" data-group="size" data-val="xs">XS</button><button class="f" data-group="size" data-val="s">S</button><button class="f" data-group="size" data-val="m">M</button><button class="f" data-group="size" data-val="l">L</button><button class="f" data-group="size" data-val="xl">XL</button><button class="f" data-group="size" data-val="xxl">XXL</button><button class="f" data-group="size" data-val="3t">3T</button><button class="f" data-group="size" data-val="4t">4T</button></div></div>
+  <div class="filters-row"><span class="flabel">Size</span><div class="filters" data-group="size"><button class="f" data-group="size" data-val="all" aria-pressed="true">All</button><button class="f" data-group="size" data-val="xxs" data-aud="women&#x27;s">XXS</button><button class="f" data-group="size" data-val="xs" data-aud="women&#x27;s">XS</button><button class="f" data-group="size" data-val="s" data-aud="women&#x27;s">S</button><button class="f" data-group="size" data-val="m" data-aud="women&#x27;s">M</button><button class="f" data-group="size" data-val="l" data-aud="women&#x27;s">L</button><button class="f" data-group="size" data-val="xl" data-aud="women&#x27;s">XL</button><button class="f" data-group="size" data-val="xxl" data-aud="women&#x27;s">XXL</button><button class="f" data-group="size" data-val="3t" data-aud="kids">3T</button><button class="f" data-group="size" data-val="4t" data-aud="kids">4T</button></div></div>
 </div></div>
 
 <main class="wrap">
@@ -201,11 +201,24 @@
    }
    n.textContent = shown; empty.style.display = shown ? "none" : "block";
  }
+ function syncSizes(){
+   document.querySelectorAll('.f[data-group="size"]').forEach(x => {
+     const a = x.dataset.aud;   // undefined on the "All" chip -> always shown
+     x.style.display = (sel.audience==="all" || !a || a===sel.audience) ? "" : "none";
+   });
+ }
  document.querySelectorAll(".f").forEach(b => b.addEventListener("click", () => {
    const g = b.dataset.group; sel[g] = b.dataset.val;
    document.querySelectorAll('.f[data-group="'+g+'"]').forEach(x =>
      x.setAttribute("aria-pressed", x===b ? "true" : "false"));
+   if (g === "audience"){                 // audience change: reset size, show only its sizes
+     sel.size = "all";
+     document.querySelectorAll('.f[data-group="size"]').forEach(x =>
+       x.setAttribute("aria-pressed", x.dataset.val==="all" ? "true" : "false"));
+     syncSizes();
+   }
    apply();
  }));
+ syncSizes();
 </script>
 </body></html>
