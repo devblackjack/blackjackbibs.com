@@ -32,6 +32,12 @@ TAGLINE = "Hand-picked Duluth bib overalls & shortalls — one of a kind, built 
 CONTACT_EMAIL = "christina@blackjackbibs.com"   # mailto shown in hero + footer ("" to hide)
 LOGO = "logo.png"                               # brand badge featured in the hero (served from repo root)
 
+# ----------------------------------------------------------------- seasonal theme
+# Flip HOLIDAY to False after the season to strip the festive banner, string
+# lights and snowfall in one move (nothing else in the page changes).
+HOLIDAY = True
+HOLIDAY_MSG = "🎄 Happy Holidays from Blackjack Bibs — give a one-of-a-kind that lasts 🎄"
+
 # ----------------------------------------------------------------- source config
 POSH_USER = "blackjack_bibs"
 VINTED_MEMBER = "3171590275"
@@ -375,6 +381,53 @@ def coming_card(it):
             f'<div class="btns">{btn}</div></div></article>')
 
 
+# Festive overlay — injected into the page only when HOLIDAY is True. Pure CSS:
+# a red/green banner, a twinkling string-lights strip under the hero, and three
+# drifting layers of snow. Honours prefers-reduced-motion.
+HOLIDAY_CSS = """
+ /* ---- Holiday overlay (brand palette; set HOLIDAY=False to remove) ---- */
+ .xbanner{background:linear-gradient(90deg,var(--barn),#8f3626);color:#fff;text-align:center;
+   font-size:13.5px;font-weight:600;padding:9px 14px;letter-spacing:.02em;
+   border-bottom:2px solid var(--wheat)}
+ .lights{height:17px;background:var(--navy-d);position:relative;overflow:hidden;
+   border-bottom:3px solid var(--wheat)}
+ .lights::before,.lights::after{content:"";position:absolute;inset:0;
+   background-repeat:repeat-x;background-size:64px 17px}
+ .lights::before{background-image:
+   radial-gradient(circle at 12px 6px,#ff5a5a 3.5px,rgba(255,90,90,0) 5px),
+   radial-gradient(circle at 44px 6px,#6fd08a 3.5px,rgba(111,208,138,0) 5px);
+   animation:twinkle 1.5s ease-in-out infinite alternate}
+ .lights::after{background-image:
+   radial-gradient(circle at 28px 6px,#ffd24a 3.5px,rgba(255,210,74,0) 5px),
+   radial-gradient(circle at 60px 6px,#79b5ff 3.5px,rgba(121,181,255,0) 5px);
+   animation:twinkle 1.5s ease-in-out infinite alternate-reverse}
+ @keyframes twinkle{from{opacity:.35}to{opacity:1}}
+ .snow,.snow::before,.snow::after{content:"";position:fixed;top:-60px;left:0;right:0;bottom:0;
+   pointer-events:none;z-index:60}
+ .snow{background-image:
+   radial-gradient(2px 2px at 20px 30px,#fff,transparent),
+   radial-gradient(2px 2px at 120px 90px,#fff,transparent),
+   radial-gradient(1.5px 1.5px at 180px 150px,#fff,transparent),
+   radial-gradient(2px 2px at 70px 200px,#fff,transparent);
+   background-size:260px 260px;opacity:.85;animation:snow1 9s linear infinite}
+ .snow::before{background-image:
+   radial-gradient(2px 2px at 60px 50px,#fff,transparent),
+   radial-gradient(1.5px 1.5px at 150px 120px,#fff,transparent),
+   radial-gradient(2.5px 2.5px at 220px 190px,#fff,transparent);
+   background-size:320px 320px;opacity:.7;animation:snow2 14s linear infinite}
+ .snow::after{background-image:
+   radial-gradient(1px 1px at 40px 80px,#fff,transparent),
+   radial-gradient(1.5px 1.5px at 190px 40px,#fff,transparent),
+   radial-gradient(1px 1px at 110px 170px,#fff,transparent);
+   background-size:200px 200px;opacity:.55;animation:snow3 20s linear infinite}
+ @keyframes snow1{to{background-position:0 260px}}
+ @keyframes snow2{to{background-position:0 320px}}
+ @keyframes snow3{to{background-position:0 200px}}
+ @media(prefers-reduced-motion:reduce){
+   .snow,.snow::before,.snow::after,.lights::before,.lights::after{animation:none}}
+"""
+
+
 def render(items, coming=None, coming_total=0, out=OUT):
     items = sorted(items, key=lambda x: (x["type"], SIZE_ORDER.index(x["size"])
                                          if x["size"] in SIZE_ORDER else 99, x["title"]))
@@ -396,6 +449,11 @@ def render(items, coming=None, coming_total=0, out=OUT):
 
     contact = (f'<a class="contact" href="mailto:{esc(CONTACT_EMAIL)}">Contact Us</a>'
                if CONTACT_EMAIL else "")
+
+    holiday_css = HOLIDAY_CSS if HOLIDAY else ""
+    xbanner = f'<div class="xbanner">{esc(HOLIDAY_MSG)}</div>' if HOLIDAY else ""
+    lights = '<div class="lights" aria-hidden="true"></div>' if HOLIDAY else ""
+    snow = '<div class="snow" aria-hidden="true"></div>' if HOLIDAY else ""
 
     coming = coming or []
     if coming:
@@ -530,14 +588,15 @@ def render(items, coming=None, coming_total=0, out=OUT):
  .card.cs .swatch-label{{color:var(--navy-d)}}
  @media(max-width:460px){{.grid{{grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px}}
    .body h3{{font-size:16px}} .price{{font-size:15px}} .btn{{font-size:12px}}}}
-</style></head>
+{holiday_css}</style></head>
 <body>
-
+{xbanner}{snow}
 <header class="hero"><div class="wrap">
   <h1 class="brandrow"><img class="logo" src="{esc(LOGO)}" alt="{esc(SITE_NAME)}" width="160" height="160"></h1>
   <p class="tag">{esc(TAGLINE)}</p>
   <div class="herometa">{contact}<span class="updated">Live catalog · updated {updated}</span></div>
 </div></header>
+{lights}
 
 <div class="toolbar"><div class="wrap">
   {aud_row}
