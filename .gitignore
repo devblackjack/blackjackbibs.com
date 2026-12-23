@@ -1,0 +1,6 @@
+# Python
+__pycache__/
+*.pyc
+
+# Preserved older page renders (kept locally, not in the repo)
+*.bak

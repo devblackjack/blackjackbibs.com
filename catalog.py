@@ -1,0 +1,511 @@
+"""Generate the public storefront site (index.html) for blackjackbibs.com from
+your LIVE Poshmark closet — real photos, prices, and listing links, only the
+pieces that are actually for sale right now.
+
+    python catalog.py              # scrape the closet (niche only) and render index.html
+    python catalog.py --embed      # also inline every photo as base64 (self-contained page)
+    python catalog.py --no-fetch   # re-render from the last scrape (data/posh_items.json), offline
+    python catalog.py --all        # don't apply the Duluth/Carhartt niche filter (show whole closet)
+
+It is buyer-facing: NO cost / profit / comp numbers (those live in the posh
+project's inventory_report.py). Poshmark requires sellers' own photos, so every
+cover shot here is yours — nothing stock is republished.
+
+This is the standalone website project (blackjackbibs.com). It writes index.html
+directly; drop the folder on GitHub Pages / Netlify / Cloudflare Pages and point
+the domain at it. The ops/comps engine lives in the sibling `posh` project.
+"""
+from __future__ import annotations
+
+import html
+import json
+import os
+import re
+import sys
+import time
+from collections import Counter
+
+# ----------------------------------------------------------------- brand config
+SITE_NAME = "Blackjack Bibs"
+DOMAIN = "blackjackbibs.com"
+TAGLINE = "Hand-picked Duluth Heirloom bib overalls & shortalls — one of a kind, built to last."
+INSTAGRAM = ""  # no Instagram; set to a full URL to show a profile link in the header
+
+# ----------------------------------------------------------------- source config
+POSH_USER = "blackjack_bibs"
+VINTED_MEMBER = "3171590275"
+OUT = "index.html"
+CACHE = os.path.join("data", "posh_items.json")   # raw scrape cache
+
+# Only these count as Blackjack Bibs stock (brand or words in the title).
+NICHE = re.compile(r"duluth|heirloom|carhartt|fire\s*hose|akhg", re.I)
+
+SIZE_ORDER = ["XXS", "XS", "S", "M", "L", "XL", "XXL", "2T", "3T", "4T", "5T"]
+
+
+def esc(s):
+    return html.escape(str(s))
+
+
+# --------------------------------------------------------------- scrape + normalise
+def extract_state(page_html):
+    raw = re.search(r"window\.__INITIAL_STATE__\s*=\s*(\{.*)", page_html, re.S).group(1)
+    depth = 0
+    for i, ch in enumerate(raw):
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return json.loads(raw[: i + 1])
+    raise ValueError("could not parse __INITIAL_STATE__")
+
+
+def scrape_closet(user):
+    """Return every available listing dict from the closet (all pages)."""
+    from curl_cffi import requests  # imported here so --no-fetch works without it
+
+    base = f"https://poshmark.com/closet/{user}"
+    s = requests.Session(impersonate="chrome")
+    items, seen, max_id, total = [], set(), None, None
+    for page in range(1, 12):
+        url = base if max_id is None else f"{base}?max_id={max_id}"
+        r = s.get(url, timeout=30)
+        if r.status_code != 200:
+            print(f"  ! page {page}: HTTP {r.status_code}, stopping", file=sys.stderr)
+            break
+        pd = extract_state(r.text)["$_closet"]["listingsPostData"]
+        more = pd.get("more") or {}
+        total = more.get("total", total)
+        for d in pd.get("data", []):
+            iid = d.get("id")
+            if iid and iid not in seen:
+                seen.add(iid)
+                items.append(d)
+        print(f"  page {page}: {len(items)}/{total}", file=sys.stderr)
+        nxt = more.get("next_max_id") if more.get("is_next_max_id_present") else None
+        if not nxt or nxt == max_id:
+            break
+        max_id = nxt
+        time.sleep(2)
+    os.makedirs(os.path.dirname(CACHE), exist_ok=True)
+    json.dump(items, open(CACHE, "w", encoding="utf-8"))
+    return items
+
+
+def embed_images(items):
+    """Replace each item's photo URL with an inline data: URI (self-contained page)."""
+    import base64
+    from curl_cffi import requests
+    os.makedirs(os.path.join("data", "img"), exist_ok=True)
+    s = requests.Session(impersonate="chrome")
+    ok = 0
+    for it in items:
+        url = it.get("img") or ""
+        if not url or url.startswith("data:"):
+            continue
+        cache = os.path.join("data", "img", re.sub(r"[^A-Za-z0-9]+", "_", url)[-90:] + ".txt")
+        if os.path.exists(cache):
+            it["img"] = open(cache, encoding="utf-8").read()
+            ok += 1
+            continue
+        try:
+            r = s.get(url, timeout=30)
+            if r.status_code == 200 and r.content:
+                mime = "image/png" if url.lower().endswith(".png") else "image/jpeg"
+                data = f"data:{mime};base64," + base64.b64encode(r.content).decode()
+                it["img"] = data
+                open(cache, "w", encoding="utf-8").write(data)
+                ok += 1
+        except Exception as e:  # noqa: BLE001
+            print(f"  ! image embed failed {url[:60]}: {e}", file=sys.stderr)
+    print(f"embedded {ok}/{len(items)} images inline", file=sys.stderr)
+    return items
+
+
+def classify(title):
+    t = title.lower()
+    if "coverall" in t:
+        return "Coveralls"
+    if "shortall" in t or "short overall" in t:
+        return "Shortalls"
+    if "bib overall" in t or "overall" in t:
+        return "Overalls"
+    for key, lab in (("jumpsuit", "Jumpsuit"), ("jacket", "Jacket"), ("vest", "Vest"),
+                     ("dress", "Dress"), ("apron", "Apron"), ("pant", "Pants")):
+        if key in t:
+            return lab
+    return "Other"
+
+
+def pattern_from(title):
+    t = re.sub(r",?\s*size\s+[\w/ ]+$", "", title, flags=re.I)        # trailing ", size L"
+    t = re.sub(r"\b(nwt|nwot)\b", "", t, flags=re.I)                   # tag words
+    t = re.sub(r"(duluth trading co\.?|duluth trading|duluth|heirloom gardening|heirloom|carhartt)",
+               "", t, flags=re.I)                                      # brand/line
+    t = re.sub(r"\b(women'?s?|kids?|youth|toddler|girls?)\b", "", t, flags=re.I)
+    t = re.sub(r"\b(short|long|cropped|crop|bib)\b", "", t, flags=re.I)
+    t = re.sub(r"\b(overalls?|shortalls?|coveralls?|jumpsuits?|dress|jacket|vest|apron|pants?|print)\b",
+               "", t, flags=re.I)                                      # garment words
+    t = re.sub(r"[^A-Za-z0-9 \-]", " ", t)                            # emoji, slashes, symbols
+    t = re.sub(r"\b[a-z0-9]\b", "", t, flags=re.I)                     # stray single chars
+    t = re.sub(r"\s+", " ", t).strip(" -")
+    return t.title() if t else "—"
+
+
+def normalise_posh(raw, niche_only=True):
+    out = []
+    for d in raw:
+        title = d.get("title") or ""
+        brand = d.get("brand") or ""
+        if niche_only and not (NICHE.search(title) or NICHE.search(brand)):
+            continue
+        if (d.get("inventory") or {}).get("status") != "available":
+            continue
+        iid = d.get("id")
+        slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:80]
+        price = d.get("price")
+        url = (f"https://poshmark.com/listing/{slug}-{iid}" if slug
+               else f"https://poshmark.com/listing/{iid}")
+        out.append(dict(
+            type=classify(title),
+            size=((d.get("size_obj") or {}).get("display") or d.get("size") or "").strip().upper(),
+            title=pattern_from(title),
+            nwt=bool(re.search(r"\b(nwt|nwot)\b", title, re.I)),
+            img=(d.get("cover_shot") or {}).get("url") or "",
+            heirloom=bool(re.search(r"heirloom", title, re.I)),
+            links=[dict(label="Poshmark", cls="p-poshmark", url=url, price=price)],
+        ))
+    return out
+
+
+# -------------------------------------------------------------------- Vinted
+_VIMG = re.compile(
+    r'<img src="([^"]+)" alt="([^"]*)"[^>]*?data-testid="product-item-id-(\d+)--image--img"', re.S)
+
+
+def scrape_vinted(member_id, pages=3):
+    """Parse a Vinted member page's item boxes. Returns [] if blocked (polite: bails on 403)."""
+    from curl_cffi import requests
+    s = requests.Session(impersonate="chrome")
+    try:
+        s.get("https://www.vinted.com/", timeout=30)  # anon cookies
+    except Exception as e:  # noqa: BLE001
+        print(f"  ! Vinted session init failed: {e}", file=sys.stderr)
+        return []
+    raw, seen = [], set()
+    for page in range(1, pages + 1):
+        url = f"https://www.vinted.com/member/{member_id}" + (f"?page={page}" if page > 1 else "")
+        try:
+            r = s.get(url, timeout=30)
+        except Exception as e:  # noqa: BLE001
+            print(f"  ! Vinted page {page} error: {e}", file=sys.stderr)
+            break
+        if r.status_code in (403, 429):
+            print(f"  ! Vinted blocked (HTTP {r.status_code}) on page {page}", file=sys.stderr)
+            break
+        if r.status_code != 200:
+            break
+        new = 0
+        for src, alt, iid in _VIMG.findall(r.text):
+            if iid in seen:
+                continue
+            seen.add(iid)
+            new += 1
+            raw.append((iid, alt, src))
+        print(f"  Vinted page {page}: {len(raw)} items", file=sys.stderr)
+        if not new:
+            break
+        time.sleep(6)  # pace between pages (WAF-friendly)
+    return raw
+
+
+def normalise_vinted(raw, niche_only=True):
+    out = []
+    for iid, alt, src in raw:
+        brand = (m.group(1).strip() if (m := re.search(r"brand:\s*([^,]+)", alt)) else "")
+        if niche_only and not (NICHE.search(alt) or NICHE.search(brand)):
+            continue
+        name = re.sub(r",\s*size\s+[\w/ .-]+$", "", alt.split(", brand:")[0]).strip()
+        size = (m.group(1).split()[0].upper() if (m := re.search(r",\s*size\s+([^,]+?),\s*brand:", alt))
+                else "")
+        price = (float(m.group(1)) if (m := re.search(r"\$([\d.]+)", alt)) else None)
+        out.append(dict(
+            type=classify(name),
+            size=size,
+            title=pattern_from(name),
+            nwt="new with tags" in alt.lower() or bool(re.search(r"\b(nwt|nwot)\b", alt, re.I)),
+            img=src,
+            heirloom=bool(re.search(r"heirloom", alt, re.I)),
+            links=[dict(label="Vinted", cls="p-vinted",
+                        url=f"https://www.vinted.com/items/{iid}", price=price)],
+        ))
+    return out
+
+
+def _key(it):
+    """Dedup key across platforms: type + size + the set of pattern words."""
+    words = frozenset(w for w in re.split(r"\s+", it["title"].lower()) if len(w) > 1)
+    return (it["type"], it["size"], words)
+
+
+def merge(primary, extra):
+    """Merge `extra` items into `primary`: shared items gain the extra platform's link,
+    extra-only items are appended as new cards. `primary` (Poshmark) keeps its photo."""
+    index = {_key(it): it for it in primary}
+    out = list(primary)
+    for it in extra:
+        hit = index.get(_key(it))
+        if hit:
+            hit["links"].extend(it["links"])
+            if not hit.get("img"):
+                hit["img"] = it["img"]
+        else:
+            out.append(it)
+            index[_key(it)] = it
+    return out
+
+
+# ------------------------------------------------------------------ card render
+def card(it):
+    if it["img"]:
+        media = (f'<div class="ph"><img loading="lazy" src="{esc(it["img"])}" '
+                 f'alt="{esc(it["title"])}"></div>')
+    else:
+        media = (f'<div class="ph swatch"><span class="swatch-label">{esc(it["title"])}</span>'
+                 f'<span class="swatch-sub">photo coming</span></div>')
+    tag = '<span class="ribbon">NWT</span>' if it["nwt"] else ""
+    meta = " · ".join(filter(None, [esc(it["type"]), f'Size {esc(it["size"])}' if it["size"] else ""]))
+    chip = '<span class="chip">Heirloom</span>' if it.get("heirloom") else ""
+    links = it.get("links", [])
+    prices = [l["price"] for l in links if l.get("price")]
+    if prices:
+        lo = min(prices)
+        price = f'<span class="price">{"from " if len(set(prices)) > 1 else ""}${lo:.0f}</span>'
+    else:
+        price = ""
+    btn = "".join(
+        f'<a class="btn {l["cls"]}" href="{esc(l["url"])}" target="_blank" rel="noopener">'
+        f'{esc(l["label"])}{f" &middot; ${l["price"]:.0f}" if l.get("price") else ""}</a>'
+        for l in links) or '<span class="btn ghost">Ask about this piece</span>'
+    dtype = esc(it["type"].lower().replace(" ", "-"))
+    dsize = esc((it["size"] or "na").lower().replace(" ", "-"))
+    return (f'<article class="card" data-type="{dtype}" data-size="{dsize}">'
+            f'{media}{tag}'
+            f'<div class="body"><div class="toprow"><h3>{esc(it["title"])}</h3>{price}</div>'
+            f'<p class="meta">{meta}</p>{chip}'
+            f'<div class="btns">{btn}</div></div></article>')
+
+
+def chip_bar(group, values):
+    chips = [f'<button class="f" data-group="{group}" data-val="all" aria-pressed="true">All</button>']
+    for v in values:
+        val = esc(v.lower().replace(" ", "-"))
+        chips.append(f'<button class="f" data-group="{group}" data-val="{val}">{esc(v)}</button>')
+    return f'<div class="filters" data-group="{group}">{"".join(chips)}</div>'
+
+
+def render(items, out=OUT):
+    items = sorted(items, key=lambda x: (x["type"], SIZE_ORDER.index(x["size"])
+                                         if x["size"] in SIZE_ORDER else 99, x["title"]))
+    types = [t for t, _ in Counter(i["type"] for i in items if i["type"]).most_common()]
+    present = {i["size"] for i in items if i["size"]}
+    sizes = [s for s in SIZE_ORDER if s in present] + sorted(present - set(SIZE_ORDER))
+    cards = "\n".join(card(i) for i in items)
+    ig = (f'<a class="ig" href="{esc(INSTAGRAM)}" target="_blank" rel="noopener">'
+          f'@{INSTAGRAM.rstrip("/").split("/")[-1]}</a>' if INSTAGRAM else "")
+
+    overalls_svg = (
+        '<svg class="mark" viewBox="0 0 48 48" aria-hidden="true">'
+        '<path d="M14 6l4 3v6M34 6l-4 3v6M12 15h24v21a3 3 0 0 1-3 3H15a3 3 0 0 1-3-3z" '
+        'fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/>'
+        '<path d="M24 15v24M16 9l2 6M32 9l-2 6" fill="none" stroke="currentColor" stroke-width="2.2"/>'
+        '<rect x="18" y="22" width="12" height="8" rx="1.5" fill="none" stroke="currentColor" stroke-width="2"/>'
+        '<circle cx="16" cy="12" r="1.5" fill="currentColor"/><circle cx="32" cy="12" r="1.5" fill="currentColor"/>'
+        '</svg>')
+
+    doc = f"""<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{esc(SITE_NAME)} — {esc(DOMAIN)}</title>
+<meta name="description" content="{esc(TAGLINE)}">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=Work+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+ :root{{
+   --paper:#f4ecd9; --paper2:#fbf6ea; --card:#fffdf6; --ink:#2b2922; --muted:#6b6454;
+   --fir:#2f5d3a; --fir-d:#214a2b; --denim:#38597a; --barn:#a8432f; --wheat:#c99a3b;
+   --line:#e2d7bd; --stitch:#c6a24a;
+ }}
+ *{{box-sizing:border-box}}
+ body{{margin:0;background:var(--paper);color:var(--ink);
+   font-family:"Work Sans",-apple-system,Segoe UI,sans-serif;line-height:1.5;
+   background-image:radial-gradient(var(--line) 0.6px,transparent 0.6px);background-size:22px 22px;}}
+ a{{color:inherit}}
+ .wrap{{max-width:1080px;margin:0 auto;padding:0 18px}}
+
+ header.hero{{background:linear-gradient(180deg,var(--fir),var(--fir-d));color:var(--paper2);
+   border-bottom:5px solid var(--wheat);position:relative;overflow:hidden}}
+ header.hero::after{{content:"";position:absolute;inset:0;opacity:.09;
+   background:repeating-linear-gradient(135deg,#fff 0 2px,transparent 2px 11px)}}
+ .hero .wrap{{padding:30px 18px 26px;position:relative;z-index:1;text-align:center}}
+ .brandrow{{display:flex;align-items:center;justify-content:center;gap:12px}}
+ .mark{{width:46px;height:46px;color:var(--wheat);flex:none}}
+ h1{{font-family:"Fraunces",Georgia,serif;font-weight:700;letter-spacing:.3px;
+   font-size:clamp(30px,6vw,52px);margin:0;line-height:1}}
+ .tag{{font-family:"Fraunces",serif;font-style:italic;font-size:clamp(14px,2.4vw,18px);
+   color:#e9dcb6;margin:10px auto 0;max-width:620px}}
+ .ig{{display:inline-block;margin-top:14px;padding:7px 16px;border:1.5px solid var(--wheat);
+   border-radius:999px;color:var(--paper2);text-decoration:none;font-weight:600;font-size:14px}}
+ .ig:hover{{background:var(--wheat);color:var(--fir-d)}}
+
+ .toolbar{{position:sticky;top:0;z-index:5;background:var(--paper2);border-bottom:1px solid var(--line);
+   padding:10px 0;box-shadow:0 2px 10px rgba(0,0,0,.04)}}
+ .filters-row{{display:flex;align-items:flex-start;gap:4px;flex-wrap:wrap}}
+ .flabel{{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted);
+   margin:9px 8px 2px 0;font-weight:600;min-width:38px}}
+ .filters{{display:flex;flex-wrap:wrap;gap:7px;align-items:center;margin:4px 0}}
+ .f{{font:inherit;font-size:13px;padding:5px 13px;border:1.5px solid var(--line);background:#fff;
+   border-radius:999px;cursor:pointer;color:var(--muted);transition:.12s}}
+ .f:hover{{border-color:var(--fir)}}
+ .f[aria-pressed="true"]{{background:var(--fir);border-color:var(--fir);color:#fff;font-weight:600}}
+
+ .count{{color:var(--muted);font-size:13px;margin:16px 0 4px}}
+ .grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:18px;
+   padding:8px 0 48px}}
+ .card{{position:relative;background:var(--card);border:1px solid var(--line);border-radius:12px;
+   overflow:hidden;box-shadow:0 1px 0 #fff inset,0 2px 8px rgba(43,41,34,.06);
+   transition:transform .14s,box-shadow .14s;display:flex;flex-direction:column}}
+ .card:hover{{transform:translateY(-3px);box-shadow:0 10px 24px rgba(43,41,34,.13)}}
+ .ph{{aspect-ratio:4/5;background:var(--paper);display:flex;align-items:center;justify-content:center;
+   overflow:hidden}}
+ .ph img{{width:100%;height:100%;object-fit:cover}}
+ .swatch{{flex-direction:column;gap:4px;text-align:center;padding:16px;
+   background:repeating-linear-gradient(45deg,rgba(56,89,122,.07) 0 10px,transparent 10px 20px),
+     linear-gradient(135deg,#ede3cb,#e3d7ba);border-bottom:2px dashed var(--stitch)}}
+ .swatch-label{{font-family:"Fraunces",serif;font-weight:600;font-size:19px;color:var(--fir-d);line-height:1.15}}
+ .swatch-sub{{font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:#9a8f76}}
+ .ribbon{{position:absolute;top:12px;right:-30px;transform:rotate(45deg);background:var(--barn);
+   color:#fff;font-size:11px;font-weight:700;letter-spacing:.1em;padding:3px 34px;
+   box-shadow:0 1px 4px rgba(0,0,0,.25);z-index:2}}
+ .body{{padding:13px 14px 15px;display:flex;flex-direction:column;gap:7px;flex:1}}
+ .toprow{{display:flex;justify-content:space-between;align-items:baseline;gap:8px}}
+ .body h3{{font-family:"Fraunces",serif;font-weight:600;font-size:18px;margin:0;color:var(--ink)}}
+ .price{{font-family:"Fraunces",serif;font-weight:700;font-size:17px;color:var(--fir);white-space:nowrap}}
+ .meta{{margin:0;color:var(--muted);font-size:13px}}
+ .chip{{align-self:flex-start;font-size:11px;letter-spacing:.06em;text-transform:uppercase;
+   color:var(--denim);background:rgba(56,89,122,.1);padding:2px 9px;border-radius:5px;font-weight:600}}
+ .btns{{display:flex;gap:7px;margin-top:auto;padding-top:6px}}
+ .btn{{flex:1 1 auto;text-align:center;text-decoration:none;font-weight:600;font-size:13px;
+   padding:9px 10px;border-radius:8px;background:var(--fir);color:#fff;border:1px solid var(--fir-d);
+   cursor:pointer;transition:.12s}}
+ .btn:hover{{filter:brightness(1.08)}}
+ .btn.p-poshmark{{background:var(--barn);border-color:#7f3222}}
+ .btn.p-vinted{{background:#0b7b82;border-color:#075a5f}}
+ .btn.ghost{{background:transparent;color:var(--muted);border:1.5px dashed var(--line);font-weight:500}}
+
+ footer{{background:var(--fir-d);color:#d9cba6;border-top:5px solid var(--wheat);margin-top:20px}}
+ footer .wrap{{padding:26px 18px;text-align:center;font-size:13px}}
+ footer b{{color:var(--paper2);font-family:"Fraunces",serif}}
+ .empty{{display:none;text-align:center;color:var(--muted);padding:40px 0;font-style:italic}}
+ @media(max-width:460px){{.grid{{grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px}}
+   .body h3{{font-size:16px}} .price{{font-size:15px}} .btn{{font-size:12px}}}}
+</style></head>
+<body>
+
+<header class="hero"><div class="wrap">
+  <div class="brandrow">{overalls_svg}<h1>{esc(SITE_NAME)}</h1></div>
+  <p class="tag">{esc(TAGLINE)}</p>
+  {ig}
+</div></header>
+
+<div class="toolbar"><div class="wrap">
+  <div class="filters-row"><span class="flabel">Type</span>{chip_bar("type", types)}</div>
+  <div class="filters-row"><span class="flabel">Size</span>{chip_bar("size", sizes)}</div>
+</div></div>
+
+<main class="wrap">
+  <p class="count"><span id="n">{len(items)}</span> pieces available · each one-of-a-kind · tap to buy on Poshmark or Vinted</p>
+  <div class="grid" id="grid">
+{cards}
+  </div>
+  <p class="empty" id="empty">No pieces match those filters — try “All”.</p>
+</main>
+
+<footer><div class="wrap">
+  <b>{esc(SITE_NAME)}</b> · {esc(DOMAIN)}<br>
+  Every piece is second-hand or new-with-tags and one-of-a-kind — when it’s gone, it’s gone.<br>
+  Live from the closet; sold pieces drop off automatically.
+</div></footer>
+
+<script>
+ const sel = {{type:"all", size:"all"}};
+ const cards = [...document.querySelectorAll(".card")];
+ const n = document.getElementById("n"), empty = document.getElementById("empty");
+ function apply(){{
+   let shown = 0;
+   for (const c of cards){{
+     const ok = (sel.type==="all"||c.dataset.type===sel.type)
+             && (sel.size==="all"||c.dataset.size===sel.size);
+     c.style.display = ok ? "" : "none"; if (ok) shown++;
+   }}
+   n.textContent = shown; empty.style.display = shown ? "none" : "block";
+ }}
+ document.querySelectorAll(".f").forEach(b => b.addEventListener("click", () => {{
+   const g = b.dataset.group; sel[g] = b.dataset.val;
+   document.querySelectorAll('.f[data-group="'+g+'"]').forEach(x =>
+     x.setAttribute("aria-pressed", x===b ? "true" : "false"));
+   apply();
+ }}));
+</script>
+</body></html>"""
+
+    with open(out, "w", encoding="utf-8") as f:
+        f.write(doc)
+    withpix = sum(1 for i in items if i["img"])
+    print(f"wrote {out}: {len(items)} pieces ({withpix} with photos). "
+          f"types={dict(Counter(i['type'] for i in items))}")
+
+
+VCACHE = os.path.join("data", "vinted_items.json")
+
+
+def build():
+    args = sys.argv[1:]
+    niche_only = "--all" not in args
+
+    # --- Poshmark (the spine) ---
+    if "--no-fetch" in args:
+        raw = json.load(open(CACHE, encoding="utf-8"))
+        print(f"loaded {len(raw)} cached Poshmark listings", file=sys.stderr)
+    else:
+        print(f"scraping Poshmark closet /{POSH_USER} ...", file=sys.stderr)
+        raw = scrape_closet(POSH_USER)
+    items = normalise_posh(raw, niche_only=niche_only)
+
+    # --- Vinted (merged in, unless disabled) ---
+    if "--no-vinted" not in args:
+        if "--no-fetch" in args and os.path.exists(VCACHE):
+            vraw = json.load(open(VCACHE, encoding="utf-8"))
+            print(f"loaded {len(vraw)} cached Vinted items", file=sys.stderr)
+        else:
+            print(f"scraping Vinted member /{VINTED_MEMBER} ...", file=sys.stderr)
+            vraw = scrape_vinted(VINTED_MEMBER)
+            if vraw:
+                os.makedirs(os.path.dirname(VCACHE), exist_ok=True)
+                json.dump(vraw, open(VCACHE, "w", encoding="utf-8"))
+        vitems = normalise_vinted(vraw, niche_only=niche_only)
+        before = len(items)
+        items = merge(items, vitems)
+        dual = sum(1 for i in items if len(i["links"]) > 1)
+        print(f"merged Vinted: +{len(items) - before} new cards, {dual} listed on both", file=sys.stderr)
+
+    if "--embed" in args:
+        embed_images(items)
+    render(items)
+
+
+if __name__ == "__main__":
+    build()
