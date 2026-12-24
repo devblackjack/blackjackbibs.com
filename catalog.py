@@ -36,7 +36,7 @@ LOGO = "logo.png"                               # brand badge featured in the he
 # Flip HOLIDAY to False after the season to strip the festive banner, string
 # lights and snowfall in one move (nothing else in the page changes).
 HOLIDAY = True
-HOLIDAY_MSG = "🎄 Happy Holidays from Blackjack Bibs — give a one-of-a-kind that lasts 🎄"
+HOLIDAY_MSG = "✝ Merry Christmas from Blackjack Bibs — remember the reason for the season ✝"
 
 # ----------------------------------------------------------------- source config
 POSH_USER = "blackjack_bibs"
